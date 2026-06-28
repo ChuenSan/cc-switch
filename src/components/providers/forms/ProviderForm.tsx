@@ -291,6 +291,9 @@ function ProviderFormFull({
   const [headerRules, setHeaderRules] = useState<CustomHeaderRule[]>(
     () => initialData?.meta?.headerRules ?? [],
   );
+  const [transientFailoverMode, setTransientFailoverMode] = useState<boolean>(
+    () => initialData?.meta?.transientFailoverMode ?? false,
+  );
   const [pricingConfig, setPricingConfig] = useState<{
     enabled: boolean;
     costMultiplier?: string;
@@ -328,6 +331,7 @@ function ProviderFormFull({
     );
     setTestConfig(initialData?.meta?.testConfig ?? { enabled: false });
     setHeaderRules(initialData?.meta?.headerRules ?? []);
+    setTransientFailoverMode(initialData?.meta?.transientFailoverMode ?? false);
     setPricingConfig({
       enabled:
         initialData?.meta?.costMultiplier !== undefined ||
@@ -1278,6 +1282,7 @@ function ProviderFormFull({
         supportsFullUrl && category !== "official" && localIsFullUrl
           ? true
           : undefined,
+      transientFailoverMode: transientFailoverMode ? true : undefined,
       headerRules: (() => {
         // 丢弃名称为空的草稿行；全部为空则从 meta 中移除该字段
         const cleaned = headerRules
@@ -1896,9 +1901,11 @@ function ProviderFormFull({
               testConfig={testConfig}
               pricingConfig={pricingConfig}
               headerRules={headerRules}
+              transientFailoverMode={transientFailoverMode}
               onTestConfigChange={setTestConfig}
               onPricingConfigChange={setPricingConfig}
               onHeaderRulesChange={setHeaderRules}
+              onTransientFailoverModeChange={setTransientFailoverMode}
             />
           )}
 

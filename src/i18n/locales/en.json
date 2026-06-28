@@ -1143,7 +1143,11 @@
     "headerRuleNamePlaceholder": "Header name, e.g. anthropic-beta",
     "headerRuleValuePlaceholder": "Value",
     "headerRuleRemoveValuePlaceholder": "Empty removes the header; a token removes it from the CSV list",
-    "headerRuleAdd": "Add rule"
+    "headerRuleAdd": "Add rule",
+    "transientFailoverMode": "Transient Failover Mode",
+    "transientFailoverModeToggle": "Enable",
+    "transientFailoverModeDesc": "Treat 429/500/503 as transiently retryable: skip key/channel cooldown & circuit, auto-rotate within a single request. Fits relay channels with multi-backend/account rotation that recover fast; may amplify load on a single direct upstream. Off by default.",
+    "transientFailoverModeHint": "Only changes 429/5xx tolerance & retry; protocol adaptation is unaffected."
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2219,7 +2223,15 @@
       "maxRetriesHint": "Number of retries on request failure (0-10)",
       "streamingFirstByteHint": "Max time to wait for first data chunk, range 1-120s, default 60s",
       "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls)",
-      "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)"
+      "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)",
+      "cooldownSettings": "Cooldown strategy (5xx/503)",
+      "cooldownInfo": "On upstream 5xx (incl. 503): before consecutive failures reach the grace count, no cooldown — only degraded retry; beyond it, exponential backoff of base × 2^N, capped at the limit. Grace 0 = cooldown on first failure.",
+      "serverErrorGrace": "5xx grace failures",
+      "serverErrorGraceHint": "Consecutive 5xx before cooldown (0-10), default 1",
+      "serverErrorBase": "5xx base cooldown (s)",
+      "serverErrorBaseHint": "First cooldown duration, range 1-600s, default 120",
+      "serverErrorCap": "5xx cooldown cap (s)",
+      "serverErrorCapHint": "Exponential backoff cap, range 1-7200s, default 1800"
     },
     "logging": {
       "enabled": "Logging enabled",

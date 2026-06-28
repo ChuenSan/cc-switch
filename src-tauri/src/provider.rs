@@ -857,6 +857,14 @@ pub struct ProviderMeta {
     /// 自定义请求头规则（按序应用；认证头受黑名单保护，见 forwarder）
     #[serde(default, rename = "headerRules", skip_serializing_if = "Vec::is_empty")]
     pub header_rules: Vec<CustomHeaderRule>,
+    /// 故障容错模式：对 429/500/503 按「瞬时可重试」处理
+    /// （不计入 key/通道冷却与熔断 + 单请求内轮转重试，同 anrouter 渠道）。
+    /// 真 anrouter 渠道恒为该模式；此处仅供其他 provider 显式开启。
+    #[serde(
+        rename = "transientFailoverMode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transient_failover_mode: Option<bool>,
 }
 
 impl ProviderManager {

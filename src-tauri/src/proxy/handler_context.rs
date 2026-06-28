@@ -6,7 +6,7 @@ use crate::app_config::AppType;
 use crate::provider::Provider;
 use crate::proxy::{
     extract_session_id,
-    forwarder::RequestForwarder,
+    forwarder::{CooldownConfig, RequestForwarder},
     provider_router::ProviderAttempt,
     server::ProxyState,
     types::{AppProxyConfig, OptimizerConfig, PrivacyFilterConfig, RectifierConfig},
@@ -264,6 +264,7 @@ impl RequestContext {
             self.model_routing.clone(),
             self.privacy_filter_config.clone(),
             max_retries,
+            CooldownConfig::from(&self.app_config),
         )
     }
 

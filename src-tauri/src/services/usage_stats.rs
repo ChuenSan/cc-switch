@@ -1796,6 +1796,9 @@ fn model_pricing_candidates(model_id: &str) -> Vec<String> {
         if let Some(stripped) = strip_reasoning_effort_suffix(&candidate) {
             queue.push(stripped);
         }
+        if let Some(stripped) = strip_claude_non_anthropic_wrapper(&candidate) {
+            queue.push(stripped);
+        }
         if candidate.starts_with("claude-") && candidate.contains('.') {
             queue.push(candidate.replace('.', "-"));
         }
@@ -1889,6 +1892,26 @@ fn strip_reasoning_effort_suffix(model_id: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn strip_claude_non_anthropic_wrapper(model_id: &str) -> Option<String> {
+    let stripped = model_id.strip_prefix("claude-")?;
+    [
+        "gpt-",
+        "o1-",
+        "o3-",
+        "o4-",
+        "o5-",
+        "gemini-",
+        "kimi-",
+        "deepseek-",
+        "qwen-",
+        "glm-",
+        "minimax-",
+    ]
+    .iter()
+    .any(|prefix| stripped.starts_with(prefix))
+    .then(|| stripped.to_string())
 }
 
 fn should_try_pricing_prefix_match(model_id: &str) -> bool {

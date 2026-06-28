@@ -8,6 +8,7 @@ import {
   ListPlus,
   Plus,
   Trash2,
+  ShieldAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,18 +36,22 @@ interface ProviderAdvancedConfigProps {
   testConfig: ProviderTestConfig;
   pricingConfig: ProviderPricingConfig;
   headerRules: CustomHeaderRule[];
+  transientFailoverMode: boolean;
   onTestConfigChange: (config: ProviderTestConfig) => void;
   onPricingConfigChange: (config: ProviderPricingConfig) => void;
   onHeaderRulesChange: (rules: CustomHeaderRule[]) => void;
+  onTransientFailoverModeChange: (enabled: boolean) => void;
 }
 
 export function ProviderAdvancedConfig({
   testConfig,
   pricingConfig,
   headerRules,
+  transientFailoverMode,
   onTestConfigChange,
   onPricingConfigChange,
   onHeaderRulesChange,
+  onTransientFailoverModeChange,
 }: ProviderAdvancedConfigProps) {
   const { t } = useTranslation();
   const testConfigPanelId = "provider-test-config-panel";
@@ -59,6 +64,8 @@ export function ProviderAdvancedConfig({
   const [isHeaderRulesOpen, setIsHeaderRulesOpen] = useState(
     headerRules.length > 0,
   );
+  const transientPanelId = "provider-transient-failover-panel";
+  const [isTransientOpen, setIsTransientOpen] = useState(transientFailoverMode);
 
   const updateHeaderRule = (index: number, patch: Partial<CustomHeaderRule>) => {
     onHeaderRulesChange(
@@ -73,6 +80,10 @@ export function ProviderAdvancedConfig({
   useEffect(() => {
     setIsPricingConfigOpen(pricingConfig.enabled);
   }, [pricingConfig.enabled]);
+
+  useEffect(() => {
+    setIsTransientOpen(transientFailoverMode);
+  }, [transientFailoverMode]);
 
   return (
     <div className="space-y-4">
@@ -520,6 +531,71 @@ export function ProviderAdvancedConfig({
                 defaultValue: "添加规则",
               })}
             </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* 故障容错模式 */}
+      <div className="rounded-lg border border-border/50 bg-muted/20">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 p-4 transition-colors hover:bg-muted/30">
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center gap-3 text-left"
+            aria-expanded={isTransientOpen}
+            aria-controls={transientPanelId}
+            onClick={() => setIsTransientOpen(!isTransientOpen)}
+          >
+            <ShieldAlert className="h-4 w-4 text-muted-foreground" />
+            <span className="font-medium">
+              {t("providerAdvanced.transientFailoverMode", {
+                defaultValue: "故障容错模式",
+              })}
+            </span>
+            {isTransientOpen ? (
+              <ChevronDown className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-muted-foreground" />
+            )}
+          </button>
+          <div className="flex items-center gap-2">
+            <Label
+              htmlFor="transient-failover-mode"
+              className="text-sm text-muted-foreground"
+            >
+              {t("providerAdvanced.transientFailoverModeToggle", {
+                defaultValue: "开启",
+              })}
+            </Label>
+            <Switch
+              id="transient-failover-mode"
+              checked={transientFailoverMode}
+              onCheckedChange={(checked) => {
+                onTransientFailoverModeChange(checked);
+                if (checked) setIsTransientOpen(true);
+              }}
+            />
+          </div>
+        </div>
+        <div
+          id={transientPanelId}
+          className={cn(
+            "overflow-hidden transition-all duration-200",
+            isTransientOpen ? "max-h-[300px] opacity-100" : "max-h-0 opacity-0",
+          )}
+        >
+          <div className="border-t border-border/50 p-4 space-y-2">
+            <p className="text-sm text-muted-foreground">
+              {t("providerAdvanced.transientFailoverModeDesc", {
+                defaultValue:
+                  "429/500/503 按瞬时可重试处理：不计入 key/通道冷却与熔断，单请求内自动轮转重试。适合多后端/账号轮转、抖动后能快速恢复的中转渠道；单一直连上游可能放大压力，默认关闭。",
+              })}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {t("providerAdvanced.transientFailoverModeHint", {
+                defaultValue:
+                  "仅改变 429/5xx 容错与重试策略，不改变协议适配。",
+              })}
+            </p>
           </div>
         </div>
       </div>

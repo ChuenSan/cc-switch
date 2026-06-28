@@ -1109,7 +1109,11 @@
     "headerRuleNamePlaceholder": "ヘッダー名（例: anthropic-beta）",
     "headerRuleValuePlaceholder": "値",
     "headerRuleRemoveValuePlaceholder": "空でヘッダー削除、token 指定で CSV から摘出",
-    "headerRuleAdd": "ルールを追加"
+    "headerRuleAdd": "ルールを追加",
+    "transientFailoverMode": "一時フェイルオーバーモード",
+    "transientFailoverModeToggle": "有効",
+    "transientFailoverModeDesc": "429/500/503 を一時的に再試行可能として処理：キー/チャネルのクールダウンとサーキットに計上せず、1 リクエスト内で自動ローテーション再試行。マルチバックエンド/アカウントローテーションで高速に復旧する中継チャネル向け。単一直接上流では負荷を増幅する恐れあり。既定はオフ。",
+    "transientFailoverModeHint": "429/5xx の許容・再試行のみ変更。プロトコル適合は変更しません。"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2185,7 +2189,15 @@
       "maxRetriesHint": "リクエスト失敗時のリトライ回数（0-10）",
       "streamingFirstByteHint": "最初のデータチャンクを待つ最大時間、範囲 1-120 秒、デフォルト 60 秒",
       "streamingIdleHint": "データチャンク間の最大間隔、範囲 60-600 秒、0 で無効化（途中停止を防止）",
-      "nonStreamingHint": "非ストリーミングリクエストの合計タイムアウト、範囲 60-1200 秒、デフォルト 600 秒（10 分）"
+      "nonStreamingHint": "非ストリーミングリクエストの合計タイムアウト、範囲 60-1200 秒、デフォルト 600 秒（10 分）",
+      "cooldownSettings": "クールダウン戦略（5xx/503）",
+      "cooldownInfo": "上流 5xx（503 含む）失敗時：連続失敗回数が「猶予回数」に達する前はクールダウンせず、Degraded のみで再試行。超過後は「起步秒数 × 2^N」の指数バックオフ、上限秒数で頭打ち。猶予 0 = 初回失敗で即クールダウン。",
+      "serverErrorGrace": "5xx 猶予回数",
+      "serverErrorGraceHint": "連続 5xx 何回後にクールダウン（0-10）、デフォルト 1",
+      "serverErrorBase": "5xx 起歩クールダウン（秒）",
+      "serverErrorBaseHint": "初回クールダウン時間、範囲 1-600 秒、デフォルト 120",
+      "serverErrorCap": "5xx クールダウン上限（秒）",
+      "serverErrorCapHint": "指数バックオフの上限、範囲 1-7200 秒、デフォルト 1800"
     },
     "logging": {
       "enabled": "ログ記録が有効になりました",

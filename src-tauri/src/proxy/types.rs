@@ -191,6 +191,12 @@ pub struct AppProxyConfig {
     pub circuit_error_rate_threshold: f64,
     /// 计算错误率的最小请求数
     pub circuit_min_requests: u32,
+    /// 5xx 冷却起步秒数（首次冷却时长）
+    pub server_error_cooldown_base: u32,
+    /// 5xx 冷却上限秒数（指数退避封顶）
+    pub server_error_cooldown_cap: u32,
+    /// 5xx 冷却宽限次数（连续失败 < 此值时不冷却，仅 Degraded）
+    pub server_error_grace_failures: u32,
 }
 
 /// 整流器配置

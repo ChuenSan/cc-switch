@@ -117,4 +117,7 @@ export interface AppProxyConfig {
   circuitTimeoutSeconds: number;
   circuitErrorRateThreshold: number;
   circuitMinRequests: number;
+  serverErrorCooldownBase: number;
+  serverErrorCooldownCap: number;
+  serverErrorGraceFailures: number;
 }

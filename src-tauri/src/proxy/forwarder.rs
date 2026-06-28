@@ -213,6 +213,8 @@ pub struct RequestForwarder {
     model_routing: super::model_routing::ModelRoutingConfig,
     /// 隐私过滤配置（进程内 PII / 密钥脱敏）
     privacy_filter_config: PrivacyFilterConfig,
+    /// 5xx 冷却可配置参数（per-app）
+    cooldown_config: CooldownConfig,
     /// 非流式请求超时（秒）
     non_streaming_timeout: std::time::Duration,
     /// 流式请求响应头等待超时（秒）
@@ -306,6 +308,7 @@ impl RequestForwarder {
         model_routing: super::model_routing::ModelRoutingConfig,
         privacy_filter_config: PrivacyFilterConfig,
         max_retries: u32,
+        cooldown_config: CooldownConfig,
     ) -> Self {
         // max_retries 是「失败后重试次数」语义，attempt 上限 = retries + 1。
         // saturating_add 防止 u32::MAX + 1 溢出。
@@ -325,6 +328,7 @@ impl RequestForwarder {
             optimizer_config,
             model_routing,
             privacy_filter_config,
+            cooldown_config,
             non_streaming_timeout: std::time::Duration::from_secs(non_streaming_timeout),
             streaming_first_byte_timeout: std::time::Duration::from_secs(
                 streaming_first_byte_timeout,
@@ -634,7 +638,8 @@ impl RequestForwarder {
         let Some(key_id) = key_id else {
             return;
         };
-        let (cooldown_base, cooldown_cap, grace_failures) = key_failure_cooldown(error);
+        let (cooldown_base, cooldown_cap, grace_failures) =
+            key_failure_cooldown(error, &self.cooldown_config);
         if let Err(e) = self
             .router
             .record_key_failure(
@@ -764,7 +769,16 @@ impl RequestForwarder {
                 &provider.name,
                 &adapter.extract_base_url(provider).unwrap_or_default(),
             );
-            let is_anyrouter_retry_step = anyrouter_retry.is_rotating() && is_anyrouter;
+            // transient 模式：真 is_rotating 渠道，或用户为该 provider 显式开启故障容错。
+            // 只驱动 429/5xx 的「不计入冷却 + 单请求内轮转重试」（A/B）；
+            // 协议适配（context-1m / adaptive thinking / Codex 剥离）仍严格限定真 is_rotating（C）。
+            let transient_mode = is_anyrouter
+                || provider
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.transient_failover_mode)
+                    .unwrap_or(false);
+            let is_transient_retry_step = anyrouter_retry.is_rotating() && transient_mode;
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
             let mut rectifier_retried = false;
@@ -777,7 +791,7 @@ impl RequestForwarder {
             let is_new_channel_attempt = !attempted_channel_ids.contains(&channel_id);
             let beyond_max_attempts = is_new_channel_attempt
                 && attempted_channels >= self.max_attempts
-                && !is_anyrouter_retry_step;
+                && !is_transient_retry_step;
 
             if beyond_max_attempts {
                 log::warn!(
@@ -846,7 +860,7 @@ impl RequestForwarder {
 
             // 决策链：为本次真实上游请求记一条 pending 步骤，结局由后续 Ok/Err 回填。
             Self::append_decision_step(&mut decision_trace, provider, key_id);
-            if is_anyrouter {
+            if transient_mode {
                 anyrouter_retry.record_request();
             }
 
@@ -1476,7 +1490,7 @@ impl RequestForwarder {
                     let key_scoped_retry = key_id.is_some() && is_key_scoped_error(&e);
                     // anyrouter 429/500/503：限流/不可用不是通道/key 故障，不计入冷却与熔断健康度，
                     // 也不清除亲和（下一请求应继续优先命中该通道）。
-                    let skip_failure_marking = is_anyrouter && is_transient_upstream_error(&e);
+                    let skip_failure_marking = transient_mode && is_transient_upstream_error(&e);
 
                     match category {
                         ErrorCategory::Retryable if key_id.is_some() => {
@@ -1525,7 +1539,7 @@ impl RequestForwarder {
                                     .await
                                 {
                                     AnyrouterRetryPlan::Rotate => {
-                                        if !move_to_next_anyrouter_attempt(
+                                        if !move_to_next_transient_attempt(
                                             &providers,
                                             adapter.as_ref(),
                                             &mut provider_index,
@@ -1598,7 +1612,7 @@ impl RequestForwarder {
                                     .await
                                 {
                                     AnyrouterRetryPlan::Rotate => {
-                                        if !move_to_next_anyrouter_attempt(
+                                        if !move_to_next_transient_attempt(
                                             &providers,
                                             adapter.as_ref(),
                                             &mut provider_index,
@@ -2929,7 +2943,7 @@ fn anyrouter_retry_wait_ms(error: &ProxyError, retry_count: u64) -> u64 {
     }
 }
 
-fn move_to_next_anyrouter_attempt(
+fn move_to_next_transient_attempt(
     providers: &[ProviderAttempt],
     adapter: &dyn ProviderAdapter,
     provider_index: &mut usize,
@@ -2945,7 +2959,12 @@ fn move_to_next_anyrouter_attempt(
         if is_anyrouter_channel(
             &provider.name,
             &adapter.extract_base_url(provider).unwrap_or_default(),
-        ) {
+        ) || provider
+            .meta
+            .as_ref()
+            .and_then(|m| m.transient_failover_mode)
+            .unwrap_or(false)
+        {
             *provider_index = index;
             return true;
         }
@@ -3081,6 +3100,40 @@ fn is_key_scoped_error(error: &ProxyError) -> bool {
     }
 }
 
+/// 5xx 冷却可配置参数（来自 `AppProxyConfig`，per-app）。
+///
+/// 仅作用于 `key_failure_cooldown` 的 5xx 轨道；其余轨道（认证/配额/瞬时 429/超时）
+/// 语义固定，不开放配置以防误配。
+#[derive(Debug, Clone, Copy)]
+pub struct CooldownConfig {
+    /// 5xx 首次冷却秒数
+    pub server_error_base: i64,
+    /// 5xx 指数退避上限秒数
+    pub server_error_cap: i64,
+    /// 5xx 宽限次数：连续失败 < 此值时不冷却，仅 Degraded
+    pub server_error_grace: i64,
+}
+
+impl Default for CooldownConfig {
+    fn default() -> Self {
+        Self {
+            server_error_base: 120,
+            server_error_cap: 1800,
+            server_error_grace: 1,
+        }
+    }
+}
+
+impl From<&super::types::AppProxyConfig> for CooldownConfig {
+    fn from(c: &super::types::AppProxyConfig) -> Self {
+        Self {
+            server_error_base: c.server_error_cooldown_base as i64,
+            server_error_cap: c.server_error_cooldown_cap as i64,
+            server_error_grace: c.server_error_grace_failures as i64,
+        }
+    }
+}
+
 /// key 通道失败的冷却策略：(初始冷却秒数, 退避上限秒数, 宽限次数)。
 ///
 /// 实际冷却 = min(初始 × 2^(连续失败数 - 宽限), 上限)，由 DAO 计算（ccLoad 风格）；
@@ -3093,7 +3146,7 @@ fn is_key_scoped_error(error: &ProxyError) -> bool {
 /// 3. 瞬时限流 429 → 前 3 次连续失败不冷却（限流多为分钟级窗口，应多重试；
 ///    请求内本来就会切到下一个 key），之后才进入 30s 起步的短冷却
 /// 4. 认证 / 5xx / 其他 → 维持原有分轨
-fn key_failure_cooldown(error: &ProxyError) -> (i64, i64, i64) {
+fn key_failure_cooldown(error: &ProxyError, cfg: &CooldownConfig) -> (i64, i64, i64) {
     const MINUTE: i64 = 60;
     /// 瞬时 429 的冷却宽限：连续失败满 3 次才开始冷却
     const RATE_LIMIT_GRACE_FAILURES: i64 = 3;
@@ -3137,8 +3190,12 @@ fn key_failure_cooldown(error: &ProxyError) -> (i64, i64, i64) {
                 // 连续超限后用 30s→10min 的短退避保护上游
                 (30, 10 * MINUTE, RATE_LIMIT_GRACE_FAILURES)
             } else if *status >= 500 {
-                // 上游 5xx：该 key 对应的上游通道故障
-                (2 * MINUTE, 30 * MINUTE, 0)
+                // 上游 5xx：该 key 对应的上游通道故障（参数可配，默认给一次宽容）
+                (
+                    cfg.server_error_base,
+                    cfg.server_error_cap,
+                    cfg.server_error_grace,
+                )
             } else {
                 (MINUTE, 30 * MINUTE, 0)
             }
@@ -3386,7 +3443,7 @@ mod tests {
         ];
 
         let mut provider_index = 1;
-        assert!(move_to_next_anyrouter_attempt(
+        assert!(move_to_next_transient_attempt(
             &providers,
             adapter.as_ref(),
             &mut provider_index
@@ -3394,12 +3451,52 @@ mod tests {
         assert_eq!(provider_index, 2);
 
         provider_index = 3;
-        assert!(move_to_next_anyrouter_attempt(
+        assert!(move_to_next_transient_attempt(
             &providers,
             adapter.as_ref(),
             &mut provider_index
         ));
         assert_eq!(provider_index, 0);
+    }
+
+    #[test]
+    fn transient_failover_mode_provider_is_rotation_eligible() {
+        // 非专属渠道、但 meta.transient_failover_mode = true → 应被轮转选中
+        let adapter = get_adapter(&AppType::Claude);
+        let mut transient = Provider::with_id(
+            "transient-1".to_string(),
+            "中转A".to_string(),
+            json!({ "base_url": "https://relay.example.com" }),
+            None,
+        );
+        transient.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+        let normal = Provider::with_id(
+            "normal-1".to_string(),
+            "normal provider".to_string(),
+            json!({ "base_url": "https://example.com" }),
+            None,
+        );
+        let providers = vec![
+            ProviderAttempt {
+                provider: normal,
+                key_id: None,
+            },
+            ProviderAttempt {
+                provider: transient,
+                key_id: Some("key-t".to_string()),
+            },
+        ];
+
+        let mut provider_index = 0;
+        assert!(move_to_next_transient_attempt(
+            &providers,
+            adapter.as_ref(),
+            &mut provider_index
+        ));
+        assert_eq!(provider_index, 1);
     }
 
     #[test]
@@ -3459,21 +3556,33 @@ mod tests {
     fn cooldown_respects_upstream_retry_after_exactly() {
         // 429/5xx 带 Retry-After：恰好冷却该秒数（base=cap、无宽限）
         assert_eq!(
-            key_failure_cooldown(&upstream_error(429, None, Some(300))),
+            key_failure_cooldown(
+                &upstream_error(429, None, Some(300)),
+                &CooldownConfig::default()
+            ),
             (300, 300, 0)
         );
         assert_eq!(
-            key_failure_cooldown(&upstream_error(503, None, Some(45))),
+            key_failure_cooldown(
+                &upstream_error(503, None, Some(45)),
+                &CooldownConfig::default()
+            ),
             (45, 45, 0)
         );
         // 异常大的值被钳到 1 小时
         assert_eq!(
-            key_failure_cooldown(&upstream_error(429, None, Some(86400))),
+            key_failure_cooldown(
+                &upstream_error(429, None, Some(86400)),
+                &CooldownConfig::default()
+            ),
             (3600, 3600, 0)
         );
         // 401/403 不吃 Retry-After，保持认证轨道
         assert_eq!(
-            key_failure_cooldown(&upstream_error(401, None, Some(5))),
+            key_failure_cooldown(
+                &upstream_error(401, None, Some(5)),
+                &CooldownConfig::default()
+            ),
             (600, 86400, 0)
         );
     }
@@ -3482,16 +3591,22 @@ mod tests {
     fn cooldown_routes_quota_429_to_quota_track() {
         // 429 配额型：不再被瞬时限流的短轨道截胡
         assert_eq!(
-            key_failure_cooldown(&upstream_error(
-                429,
-                Some(r#"{"error":{"message":"You exceeded your monthly quota"}}"#),
-                None
-            )),
+            key_failure_cooldown(
+                &upstream_error(
+                    429,
+                    Some(r#"{"error":{"message":"You exceeded your monthly quota"}}"#),
+                    None
+                ),
+                &CooldownConfig::default()
+            ),
             (300, 3600, 0)
         );
         // Retry-After 优先于配额关键词（上游显式时间最准）
         assert_eq!(
-            key_failure_cooldown(&upstream_error(429, Some("quota exceeded"), Some(120))),
+            key_failure_cooldown(
+                &upstream_error(429, Some("quota exceeded"), Some(120)),
+                &CooldownConfig::default()
+            ),
             (120, 120, 0)
         );
     }
@@ -3500,11 +3615,14 @@ mod tests {
     fn cooldown_gives_transient_429_grace_before_short_backoff() {
         // 瞬时限流：3 次宽限 + 30s→10min 短退避（多重试少冷却）
         assert_eq!(
-            key_failure_cooldown(&upstream_error(429, Some("rate limit exceeded"), None)),
+            key_failure_cooldown(
+                &upstream_error(429, Some("rate limit exceeded"), None),
+                &CooldownConfig::default()
+            ),
             (30, 600, 3)
         );
         assert_eq!(
-            key_failure_cooldown(&upstream_error(429, None, None)),
+            key_failure_cooldown(&upstream_error(429, None, None), &CooldownConfig::default()),
             (30, 600, 3)
         );
     }
@@ -3512,21 +3630,54 @@ mod tests {
     #[test]
     fn cooldown_keeps_legacy_tracks_for_other_errors() {
         assert_eq!(
-            key_failure_cooldown(&ProxyError::AuthError("bad".into())),
+            key_failure_cooldown(
+                &ProxyError::AuthError("bad".into()),
+                &CooldownConfig::default()
+            ),
             (600, 86400, 0)
         );
+        // 5xx 默认配置：base=120 / cap=1800 / grace=1（开箱即给 503 一次宽容）
         assert_eq!(
-            key_failure_cooldown(&upstream_error(500, None, None)),
-            (120, 1800, 0)
+            key_failure_cooldown(&upstream_error(500, None, None), &CooldownConfig::default()),
+            (120, 1800, 1)
         );
         assert_eq!(
-            key_failure_cooldown(&upstream_error(402, Some("insufficient balance"), None)),
+            key_failure_cooldown(
+                &upstream_error(402, Some("insufficient balance"), None),
+                &CooldownConfig::default()
+            ),
             (300, 3600, 0)
         );
         assert_eq!(
-            key_failure_cooldown(&ProxyError::Timeout("t".into())),
+            key_failure_cooldown(&ProxyError::Timeout("t".into()), &CooldownConfig::default()),
             (60, 1800, 0)
         );
+    }
+
+    #[test]
+    fn server_error_cooldown_honors_config() {
+        // 自定义 5xx 配置全部生效
+        let cfg = CooldownConfig {
+            server_error_base: 60,
+            server_error_cap: 900,
+            server_error_grace: 2,
+        };
+        assert_eq!(
+            key_failure_cooldown(&upstream_error(503, None, None), &cfg),
+            (60, 900, 2)
+        );
+        assert_eq!(
+            key_failure_cooldown(&upstream_error(500, None, None), &cfg),
+            (60, 900, 2)
+        );
+    }
+
+    #[test]
+    fn server_error_cooldown_default_grace_is_one() {
+        // 默认 grace=1：503 抖动期第一次失败不立即冷却（仅 Degraded）
+        let (_, _, grace) =
+            key_failure_cooldown(&upstream_error(503, None, None), &CooldownConfig::default());
+        assert_eq!(grace, 1);
     }
 
     #[test]
@@ -3623,6 +3774,7 @@ mod tests {
             optimizer_config: OptimizerConfig::default(),
             model_routing: crate::proxy::model_routing::ModelRoutingConfig::default(),
             privacy_filter_config: PrivacyFilterConfig::default(),
+            cooldown_config: CooldownConfig::default(),
             non_streaming_timeout,
             streaming_first_byte_timeout,
             max_attempts: 1,
@@ -4684,7 +4836,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retryable_failure_only_cools_down_failed_key_and_tries_next_key() {
+    async fn retryable_failure_only_degrades_failed_key_and_tries_next_key() {
         install_test_crypto_provider();
 
         let seen_auth = Arc::new(Mutex::new(Vec::new()));
@@ -4819,8 +4971,7 @@ mod tests {
             ]
         );
 
-        // 失败的 key 各自进入冷却（指数退避），互不影响
-        let now = chrono::Utc::now().timestamp();
+        // 默认 5xx grace=1：首次失败只标记 Degraded，不立即冷却。
         let key_1_after = db
             .get_provider_key("claude", "provider-1", &key_1.id)
             .unwrap()
@@ -4831,8 +4982,16 @@ mod tests {
             .unwrap();
         assert_eq!(key_1_after.consecutive_failures, 1);
         assert_eq!(key_2_after.consecutive_failures, 1);
-        assert!(key_1_after.cooldown_until.unwrap_or(0) > now);
-        assert!(key_2_after.cooldown_until.unwrap_or(0) > now);
+        assert_eq!(
+            key_1_after.status,
+            crate::provider::ProviderKeyStatus::Degraded
+        );
+        assert_eq!(
+            key_2_after.status,
+            crate::provider::ProviderKeyStatus::Degraded
+        );
+        assert!(key_1_after.cooldown_until.is_none());
+        assert!(key_2_after.cooldown_until.is_none());
 
         // provider 级健康度不被 key 通道失败污染
         let health = db
@@ -6233,6 +6392,102 @@ mod tests {
         assert!(beta.contains("context-1m-2025-08-07"), "beta={beta}");
         // anyrouter：注入 adaptive thinking
         assert_eq!(upstream_body["thinking"]["type"], "adaptive");
+    }
+
+    /// 端到端对照：transient_failover_mode=true 但非专属渠道 →
+    /// 协议适配 C（context-1m beta / adaptive thinking）不被误触发，
+    /// 证明 transient_mode 只接管 A/B（容错+轮转），不污染协议适配。
+    #[tokio::test]
+    async fn transient_mode_does_not_trigger_protocol_adaptation() {
+        install_test_crypto_provider();
+
+        type Captured = Arc<Mutex<Vec<(HeaderMap, Value)>>>;
+        let captured: Captured = Arc::new(Mutex::new(Vec::new()));
+
+        async fn capture_handler(
+            State(captured): State<Captured>,
+            headers: HeaderMap,
+            body: Bytes,
+        ) -> (StatusCode, &'static str) {
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            captured.lock().await.push((headers, body));
+            (StatusCode::OK, r#"{"ok":true}"#)
+        }
+
+        let app = Router::new()
+            .route("/v1/messages", post(capture_handler))
+            .with_state(captured.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock upstream");
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("mock upstream");
+        });
+
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let mut provider = Provider::with_id(
+            "provider-transient".to_string(),
+            "中转A".to_string(),
+            json!({
+                "base_url": base_url,
+                "env": {"ANTHROPIC_AUTH_TOKEN": "sk-test"}
+            }),
+            None,
+        );
+        // 开启 transient 容错，但名称/域名都不是专属渠道
+        provider.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", "provider-transient")
+            .unwrap();
+
+        let mut forwarder =
+            test_forwarder_with_db(db.clone(), Duration::from_secs(2), Duration::from_secs(2));
+        forwarder.max_attempts = 1;
+        forwarder.current_provider_id_at_start = "provider-transient".to_string();
+        let attempts = forwarder.router.select_providers("claude").await.unwrap();
+
+        let result = forwarder
+            .forward_with_retry(
+                &AppType::Claude,
+                http::Method::POST,
+                "/v1/messages",
+                json!({
+                    "model": "claude-sonnet-4-6",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hello"}]
+                }),
+                HeaderMap::new(),
+                Extensions::new(),
+                attempts,
+            )
+            .await;
+        let result = match result {
+            Ok(result) => result,
+            Err(err) => panic!("forward should succeed: {}", err.error),
+        };
+        drop(result);
+
+        let captured = captured.lock().await;
+        assert_eq!(captured.len(), 1);
+        let (upstream_headers, upstream_body) = &captured[0];
+
+        // 协议适配 C 不触发：不注入 context-1m beta
+        let beta = upstream_headers
+            .get("anthropic-beta")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(!beta.contains("context-1m-2025-08-07"), "beta={beta}");
+        // 协议适配 C 不触发：不注入 adaptive thinking
+        assert_ne!(
+            upstream_body["thinking"]["type"].as_str(),
+            Some("adaptive"),
+            "thinking={}",
+            upstream_body["thinking"]
+        );
     }
 
     /// 端到端：anyrouter Codex 上游 400 invalid_responses_request →

@@ -261,6 +261,8 @@ export interface ProviderMeta {
   codexChatReasoning?: CodexChatReasoning;
   // 自定义请求头规则（按序应用到发往上游的请求头）
   headerRules?: CustomHeaderRule[];
+  // 故障容错模式：429/500/503 按瞬时可重试处理（不计入冷却/熔断 + 单请求内轮转重试）
+  transientFailoverMode?: boolean;
 }
 
 // Skill 同步方式

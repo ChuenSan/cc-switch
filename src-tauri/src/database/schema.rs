@@ -136,6 +136,9 @@ impl Database {
             circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
             circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
             circuit_min_requests INTEGER NOT NULL DEFAULT 10,
+            server_error_cooldown_base INTEGER NOT NULL DEFAULT 120,
+            server_error_cooldown_cap INTEGER NOT NULL DEFAULT 1800,
+            server_error_grace_failures INTEGER NOT NULL DEFAULT 1,
             default_cost_multiplier TEXT NOT NULL DEFAULT '1',
             pricing_model_source TEXT NOT NULL DEFAULT 'response',
             created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -175,6 +178,26 @@ impl Database {
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
         }
+
+        // CREATE TABLE IF NOT EXISTS 不会补齐旧表缺失字段；补 5xx 冷却三列（旧库平滑升级）。
+        Self::add_column_if_missing(
+            conn,
+            "proxy_config",
+            "server_error_cooldown_base",
+            "INTEGER NOT NULL DEFAULT 120",
+        )?;
+        Self::add_column_if_missing(
+            conn,
+            "proxy_config",
+            "server_error_cooldown_cap",
+            "INTEGER NOT NULL DEFAULT 1800",
+        )?;
+        Self::add_column_if_missing(
+            conn,
+            "proxy_config",
+            "server_error_grace_failures",
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
 
         // 9. Provider Health 表
         conn.execute("CREATE TABLE IF NOT EXISTS provider_health (
@@ -827,6 +850,9 @@ impl Database {
             circuit_failure_threshold INTEGER NOT NULL DEFAULT 4, circuit_success_threshold INTEGER NOT NULL DEFAULT 2,
             circuit_timeout_seconds INTEGER NOT NULL DEFAULT 60, circuit_error_rate_threshold REAL NOT NULL DEFAULT 0.6,
             circuit_min_requests INTEGER NOT NULL DEFAULT 10,
+            server_error_cooldown_base INTEGER NOT NULL DEFAULT 120,
+            server_error_cooldown_cap INTEGER NOT NULL DEFAULT 1800,
+            server_error_grace_failures INTEGER NOT NULL DEFAULT 1,
             default_cost_multiplier TEXT NOT NULL DEFAULT '1',
             pricing_model_source TEXT NOT NULL DEFAULT 'response',
             created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))

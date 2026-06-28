@@ -27,6 +27,9 @@ export function AutoFailoverConfigPanel({
     streamingFirstByteTimeout: "60",
     streamingIdleTimeout: "120",
     nonStreamingTimeout: "600",
+    serverErrorGraceFailures: "1",
+    serverErrorCooldownBase: "120",
+    serverErrorCooldownCap: "1800",
   });
 
   useEffect(() => {
@@ -36,6 +39,9 @@ export function AutoFailoverConfigPanel({
         streamingFirstByteTimeout: String(config.streamingFirstByteTimeout),
         streamingIdleTimeout: String(config.streamingIdleTimeout),
         nonStreamingTimeout: String(config.nonStreamingTimeout),
+        serverErrorGraceFailures: String(config.serverErrorGraceFailures),
+        serverErrorCooldownBase: String(config.serverErrorCooldownBase),
+        serverErrorCooldownCap: String(config.serverErrorCooldownCap),
       });
     }
   }, [config]);
@@ -56,6 +62,9 @@ export function AutoFailoverConfigPanel({
       streamingFirstByteTimeout: { min: 1, max: 120 },
       streamingIdleTimeout: { min: 0, max: 600 },
       nonStreamingTimeout: { min: 60, max: 1200 },
+      serverErrorGraceFailures: { min: 0, max: 10 },
+      serverErrorCooldownBase: { min: 1, max: 600 },
+      serverErrorCooldownCap: { min: 1, max: 7200 },
     };
 
     // 解析原始值
@@ -64,6 +73,9 @@ export function AutoFailoverConfigPanel({
       streamingFirstByteTimeout: parseNum(formData.streamingFirstByteTimeout),
       streamingIdleTimeout: parseNum(formData.streamingIdleTimeout),
       nonStreamingTimeout: parseNum(formData.nonStreamingTimeout),
+      serverErrorGraceFailures: parseNum(formData.serverErrorGraceFailures),
+      serverErrorCooldownBase: parseNum(formData.serverErrorCooldownBase),
+      serverErrorCooldownCap: parseNum(formData.serverErrorCooldownCap),
     };
 
     // 校验是否超出范围（NaN 也视为无效）
@@ -98,6 +110,21 @@ export function AutoFailoverConfigPanel({
       ranges.nonStreamingTimeout,
       t("proxy.autoFailover.nonStreaming", "非流式超时"),
     );
+    checkRange(
+      raw.serverErrorGraceFailures,
+      ranges.serverErrorGraceFailures,
+      t("proxy.autoFailover.serverErrorGrace", "5xx 宽限次数"),
+    );
+    checkRange(
+      raw.serverErrorCooldownBase,
+      ranges.serverErrorCooldownBase,
+      t("proxy.autoFailover.serverErrorBase", "5xx 起步冷却"),
+    );
+    checkRange(
+      raw.serverErrorCooldownCap,
+      ranges.serverErrorCooldownCap,
+      t("proxy.autoFailover.serverErrorCap", "5xx 冷却上限"),
+    );
 
     if (errors.length > 0) {
       toast.error(
@@ -124,6 +151,9 @@ export function AutoFailoverConfigPanel({
         circuitTimeoutSeconds: config.circuitTimeoutSeconds,
         circuitErrorRateThreshold: config.circuitErrorRateThreshold,
         circuitMinRequests: config.circuitMinRequests,
+        serverErrorCooldownBase: raw.serverErrorCooldownBase,
+        serverErrorCooldownCap: raw.serverErrorCooldownCap,
+        serverErrorGraceFailures: raw.serverErrorGraceFailures,
       });
       toast.success(
         t("proxy.autoFailover.configSaved", "自动故障转移配置已保存"),
@@ -143,6 +173,9 @@ export function AutoFailoverConfigPanel({
         streamingFirstByteTimeout: String(config.streamingFirstByteTimeout),
         streamingIdleTimeout: String(config.streamingIdleTimeout),
         nonStreamingTimeout: String(config.nonStreamingTimeout),
+        serverErrorGraceFailures: String(config.serverErrorGraceFailures),
+        serverErrorCooldownBase: String(config.serverErrorCooldownBase),
+        serverErrorCooldownCap: String(config.serverErrorCooldownCap),
       });
     }
   };
@@ -282,6 +315,102 @@ export function AutoFailoverConfigPanel({
               {t(
                 "proxy.autoFailover.nonStreamingHint",
                 "非流式请求的总超时时间，范围 60-1200 秒，默认 600 秒（10 分钟）",
+              )}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* 冷却策略设置（5xx/503，与上方分块同款样式） */}
+      <div className="space-y-3 rounded-lg border border-border/60 bg-muted/30 p-3">
+        <h4 className="text-sm font-semibold">
+          {t("proxy.autoFailover.cooldownSettings", "冷却策略（5xx/503）")}
+        </h4>
+        <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
+          <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+          <span>
+            {t(
+              "proxy.autoFailover.cooldownInfo",
+              "上游 5xx（含 503）失败时：连续失败次数未达「宽限次数」前不冷却，只降权重试；超过后按「起步秒数 × 2^N」指数退避，封顶「上限秒数」。宽限设 0 = 第一次失败即冷却。",
+            )}
+          </span>
+        </p>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor={`serverErrorGrace-${appType}`}>
+              {t("proxy.autoFailover.serverErrorGrace", "5xx 宽限次数")}
+            </Label>
+            <Input
+              id={`serverErrorGrace-${appType}`}
+              type="number"
+              min="0"
+              max="10"
+              value={formData.serverErrorGraceFailures}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  serverErrorGraceFailures: e.target.value,
+                })
+              }
+              disabled={isDisabled}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "proxy.autoFailover.serverErrorGraceHint",
+                "连续 5xx 几次后才冷却（0-10），默认 1",
+              )}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={`serverErrorBase-${appType}`}>
+              {t("proxy.autoFailover.serverErrorBase", "5xx 起步冷却（秒）")}
+            </Label>
+            <Input
+              id={`serverErrorBase-${appType}`}
+              type="number"
+              min="1"
+              max="600"
+              value={formData.serverErrorCooldownBase}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  serverErrorCooldownBase: e.target.value,
+                })
+              }
+              disabled={isDisabled}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "proxy.autoFailover.serverErrorBaseHint",
+                "首次冷却时长，范围 1-600 秒，默认 120",
+              )}
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor={`serverErrorCap-${appType}`}>
+              {t("proxy.autoFailover.serverErrorCap", "5xx 冷却上限（秒）")}
+            </Label>
+            <Input
+              id={`serverErrorCap-${appType}`}
+              type="number"
+              min="1"
+              max="7200"
+              value={formData.serverErrorCooldownCap}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  serverErrorCooldownCap: e.target.value,
+                })
+              }
+              disabled={isDisabled}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t(
+                "proxy.autoFailover.serverErrorCapHint",
+                "指数退避封顶，范围 1-7200 秒，默认 1800",
               )}
             </p>
           </div>

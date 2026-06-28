@@ -1080,7 +1080,11 @@
     "headerRuleNamePlaceholder": "Header 名稱，如 anthropic-beta",
     "headerRuleValuePlaceholder": "值",
     "headerRuleRemoveValuePlaceholder": "留空刪整頭；填 token 按 CSV 摘除",
-    "headerRuleAdd": "新增規則"
+    "headerRuleAdd": "新增規則",
+    "transientFailoverMode": "故障容錯模式",
+    "transientFailoverModeToggle": "開啟",
+    "transientFailoverModeDesc": "429/500/503 按瞬時可重試處理：不計入 key/通道冷卻與熔斷，單一請求內自動輪轉重試。適合多後端/帳號輪轉、抖動後能快速恢復的中轉頻道；單一直連上游可能放大壓力，預設關閉。",
+    "transientFailoverModeHint": "僅改變 429/5xx 容錯與重試策略，不改變協定適配。"
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",
@@ -2130,7 +2134,15 @@
       "maxRetriesHint": "請求失敗時的重試次數（0-10）",
       "streamingFirstByteHint": "等待首個資料區塊的最大時間，範圍 1-120 秒，預設 60 秒",
       "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）",
-      "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）"
+      "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）",
+      "cooldownSettings": "冷卻策略（5xx/503）",
+      "cooldownInfo": "上游 5xx（含 503）失敗時：連續失敗次數未達「寬限次數」前不冷卻，只降權重試；超過後按「起步秒數 × 2^N」指數退避，封頂「上限秒數」。寬限設 0 = 第一次失敗即冷卻。",
+      "serverErrorGrace": "5xx 寬限次數",
+      "serverErrorGraceHint": "連續 5xx 幾次後才冷卻（0-10），預設 1",
+      "serverErrorBase": "5xx 起步冷卻（秒）",
+      "serverErrorBaseHint": "首次冷卻時長，範圍 1-600 秒，預設 120",
+      "serverErrorCap": "5xx 冷卻上限（秒）",
+      "serverErrorCapHint": "指數退避封頂，範圍 1-7200 秒，預設 1800"
     },
     "logging": {
       "enabled": "日誌紀錄已啟用",

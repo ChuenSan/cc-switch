@@ -378,6 +378,7 @@ base_url = "http://localhost:8080"
             .expect("set local current provider");
 
         db.update_proxy_config(ProxyConfig {
+            listen_port: 0,
             live_takeover_active: true,
             ..Default::default()
         })
@@ -412,6 +413,15 @@ base_url = "http://localhost:8080"
             .start()
             .await
             .expect("start proxy service");
+        let proxy_base_url = format!(
+            "http://127.0.0.1:{}",
+            state
+                .proxy_service
+                .get_status()
+                .await
+                .expect("get proxy status")
+                .port
+        );
 
         let updated = Provider::with_id(
             "p1".into(),
@@ -460,7 +470,7 @@ base_url = "http://localhost:8080"
             live.get("env")
                 .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
                 .and_then(|v| v.as_str()),
-            Some("http://127.0.0.1:15721"),
+            Some(proxy_base_url.as_str()),
             "proxy base URL should stay intact"
         );
         assert_eq!(

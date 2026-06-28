@@ -224,7 +224,8 @@ impl Database {
                 "SELECT app_type, enabled, auto_failover_enabled,
                         max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
                         circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
-                        circuit_error_rate_threshold, circuit_min_requests
+                        circuit_error_rate_threshold, circuit_min_requests,
+                        server_error_cooldown_base, server_error_cooldown_cap, server_error_grace_failures
                  FROM proxy_config WHERE app_type = ?1",
                 [app_type],
                 |row| {
@@ -241,6 +242,9 @@ impl Database {
                         circuit_timeout_seconds: row.get::<_, i32>(9)? as u32,
                         circuit_error_rate_threshold: row.get(10)?,
                         circuit_min_requests: row.get::<_, i32>(11)? as u32,
+                        server_error_cooldown_base: row.get::<_, i32>(12)? as u32,
+                        server_error_cooldown_cap: row.get::<_, i32>(13)? as u32,
+                        server_error_grace_failures: row.get::<_, i32>(14)? as u32,
                     })
                 },
             )
@@ -265,6 +269,9 @@ impl Database {
                     circuit_timeout_seconds: 60,
                     circuit_error_rate_threshold: 0.6,
                     circuit_min_requests: 10,
+                    server_error_cooldown_base: 120,
+                    server_error_cooldown_cap: 1800,
+                    server_error_grace_failures: 1,
                 })
             }
             Err(e) => Err(AppError::Database(e.to_string())),
@@ -291,6 +298,9 @@ impl Database {
                 circuit_timeout_seconds = ?10,
                 circuit_error_rate_threshold = ?11,
                 circuit_min_requests = ?12,
+                server_error_cooldown_base = ?13,
+                server_error_cooldown_cap = ?14,
+                server_error_grace_failures = ?15,
                 updated_at = datetime('now')
              WHERE app_type = ?1",
             rusqlite::params![
@@ -306,6 +316,9 @@ impl Database {
                 config.circuit_timeout_seconds as i32,
                 config.circuit_error_rate_threshold,
                 config.circuit_min_requests as i32,
+                config.server_error_cooldown_base as i32,
+                config.server_error_cooldown_cap as i32,
+                config.server_error_grace_failures as i32,
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
