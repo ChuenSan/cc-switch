@@ -2193,7 +2193,7 @@
       "cooldownSettings": "クールダウン戦略（5xx/503）",
       "cooldownInfo": "上流 5xx（503 含む）失敗時：連続失敗回数が「猶予回数」に達する前はクールダウンせず、Degraded のみで再試行。超過後は「起步秒数 × 2^N」の指数バックオフ、上限秒数で頭打ち。猶予 0 = 初回失敗で即クールダウン。",
       "serverErrorGrace": "5xx 猶予回数",
-      "serverErrorGraceHint": "連続 5xx 何回後にクールダウン（0-10）、デフォルト 1",
+      "serverErrorGraceHint": "連続 5xx 何回後にクールダウン（0 起、上限なし）、デフォルト 1",
       "serverErrorBase": "5xx 起歩クールダウン（秒）",
       "serverErrorBaseHint": "初回クールダウン時間、範囲 1-600 秒、デフォルト 120",
       "serverErrorCap": "5xx クールダウン上限（秒）",

@@ -62,7 +62,7 @@ export function AutoFailoverConfigPanel({
       streamingFirstByteTimeout: { min: 1, max: 120 },
       streamingIdleTimeout: { min: 0, max: 600 },
       nonStreamingTimeout: { min: 60, max: 1200 },
-      serverErrorGraceFailures: { min: 0, max: 10 },
+      serverErrorGraceFailures: { min: 0 },
       serverErrorCooldownBase: { min: 1, max: 600 },
       serverErrorCooldownCap: { min: 1, max: 7200 },
     };
@@ -82,11 +82,17 @@ export function AutoFailoverConfigPanel({
     const errors: string[] = [];
     const checkRange = (
       value: number,
-      range: { min: number; max: number },
+      range: { min: number; max?: number },
       label: string,
     ) => {
-      if (isNaN(value) || value < range.min || value > range.max) {
-        errors.push(`${label}: ${range.min}-${range.max}`);
+      const outOfRange =
+        isNaN(value) ||
+        value < range.min ||
+        (range.max !== undefined && value > range.max);
+      if (outOfRange) {
+        const bound =
+          range.max !== undefined ? `${range.min}-${range.max}` : `≥${range.min}`;
+        errors.push(`${label}: ${bound}`);
       }
     };
 
@@ -345,7 +351,6 @@ export function AutoFailoverConfigPanel({
               id={`serverErrorGrace-${appType}`}
               type="number"
               min="0"
-              max="10"
               value={formData.serverErrorGraceFailures}
               onChange={(e) =>
                 setFormData({
@@ -358,7 +363,7 @@ export function AutoFailoverConfigPanel({
             <p className="text-xs text-muted-foreground">
               {t(
                 "proxy.autoFailover.serverErrorGraceHint",
-                "连续 5xx 几次后才冷却（0-10），默认 1",
+                "连续 5xx 几次后才冷却（0 起无上限），默认 1",
               )}
             </p>
           </div>

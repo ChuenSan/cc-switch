@@ -2227,7 +2227,7 @@
       "cooldownSettings": "冷却策略（5xx/503）",
       "cooldownInfo": "上游 5xx（含 503）失败时：连续失败次数未达「宽限次数」前不冷却，只降权重试；超过后按「起步秒数 × 2^N」指数退避，封顶「上限秒数」。宽限设 0 = 第一次失败即冷却。",
       "serverErrorGrace": "5xx 宽限次数",
-      "serverErrorGraceHint": "连续 5xx 几次后才冷却（0-10），默认 1",
+      "serverErrorGraceHint": "连续 5xx 几次后才冷却（0 起无上限），默认 1",
       "serverErrorBase": "5xx 起步冷却（秒）",
       "serverErrorBaseHint": "首次冷却时长，范围 1-600 秒，默认 120",
       "serverErrorCap": "5xx 冷却上限（秒）",
