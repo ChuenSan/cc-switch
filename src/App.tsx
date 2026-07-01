@@ -56,6 +56,10 @@ import {
 } from "@/lib/platform";
 import { AppSwitcher } from "@/components/AppSwitcher";
 import { ProviderList } from "@/components/providers/ProviderList";
+import {
+  ProviderSearchBar,
+  type ProviderSearchBarRef,
+} from "@/components/providers/ProviderSearchBar";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -139,6 +143,7 @@ function App() {
   const queryClient = useQueryClient();
 
   const [activeApp, setActiveApp] = useState<AppId>(getInitialApp);
+  const [searchKeyword, setSearchKeyword] = useState("");
   const sharedFeatureApp: AppId = activeApp;
   const [currentView, setCurrentView] = useState<View>(getInitialView);
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
@@ -208,6 +213,7 @@ function App() {
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
 
+  const searchBarRef = useRef<ProviderSearchBarRef>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const isToolbarCompact = useAutoCompact(toolbarRef);
 
@@ -237,6 +243,20 @@ function App() {
     isProxyRunning,
   });
   const providers = useMemo(() => data?.providers ?? {}, [data]);
+  const filteredProviders = useMemo(() => {
+    const keyword = searchKeyword.trim().toLowerCase();
+    if (!keyword) return providers;
+
+    const result: Record<string, Provider> = {};
+    for (const [id, provider] of Object.entries(providers)) {
+      const name = provider.name?.toLowerCase() ?? "";
+      const url = provider.websiteUrl?.toLowerCase() ?? "";
+      if (name.includes(keyword) || url.includes(keyword)) {
+        result[id] = provider;
+      }
+    }
+    return result;
+  }, [providers, searchKeyword]);
   const currentProviderId = data?.currentProviderId ?? "";
   const hasSkillsSupport = true;
   const hasSessionSupport =
@@ -244,6 +264,15 @@ function App() {
     sharedFeatureApp === "codex" ||
     sharedFeatureApp === "opencode" ||
     sharedFeatureApp === "gemini";
+
+  const handleAppSwitch = useCallback((app: AppId) => {
+    setActiveApp(app);
+    setSearchKeyword("");
+  }, []);
+
+  useEffect(() => {
+    setSearchKeyword("");
+  }, [activeApp]);
 
   const handleLocateActive = useCallback(() => {
     if (isLoading) return;
@@ -548,7 +577,17 @@ function App() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
+      const key = event.key.toLowerCase();
+
+      if ((event.metaKey || event.ctrlKey) && key === "f") {
+        if (currentViewRef.current === "providers") {
+          event.preventDefault();
+          searchBarRef.current?.expandAndFocus();
+        }
+        return;
+      }
+
+      if (key === "," && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         setCurrentView("settings");
         return;
@@ -876,7 +915,7 @@ function App() {
                     className="space-y-4"
                   >
                     <ProviderList
-                      providers={providers}
+                      providers={filteredProviders}
                       currentProviderId={currentProviderId}
                       appId={activeApp}
                       isLoading={isLoading}
@@ -913,6 +952,8 @@ function App() {
                         activeApp === "claude" ? handleOpenTerminal : undefined
                       }
                       onCreate={() => setIsAddOpen(true)}
+                      searchKeyword={searchKeyword}
+                      onClearSearch={() => setSearchKeyword("")}
                     />
                   </motion.div>
                 </AnimatePresence>
@@ -1244,7 +1285,7 @@ function App() {
                   <>
                     <AppSwitcher
                       activeApp={activeApp}
-                      onSwitch={setActiveApp}
+                      onSwitch={handleAppSwitch}
                       visibleApps={visibleApps}
                       compact={isToolbarCompact}
                     />
@@ -1314,6 +1355,13 @@ function App() {
                         </motion.div>
                       </AnimatePresence>
                     </div>
+
+                    <ProviderSearchBar
+                      ref={searchBarRef}
+                      value={searchKeyword}
+                      onChange={setSearchKeyword}
+                      compact={isToolbarCompact}
+                    />
 
                     <Button
                       variant="ghost"
