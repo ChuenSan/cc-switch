@@ -157,6 +157,11 @@
     "editCommonConfigHint": "共通設定スニペットは、この機能をオンにしたすべてのプロバイダーへマージされます",
     "addProvider": "プロバイダーを追加",
     "sortUpdated": "並び順を更新しました",
+    "locateActive": {
+      "tooltip": "使用中のプロバイダーを表示",
+      "none": "現在使用中のプロバイダーはありません",
+      "empty": "プロバイダーデータがありません"
+    },
     "usageSaved": "利用状況の設定を保存しました",
     "usageSaveFailed": "利用状況設定の保存に失敗しました",
     "geminiConfig": "Gemini 設定",

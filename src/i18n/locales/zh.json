@@ -157,6 +157,11 @@
     "editCommonConfigHint": "通用配置片段将合并到所有启用它的供应商配置中",
     "addProvider": "添加供应商",
     "sortUpdated": "排序已更新",
+    "locateActive": {
+      "tooltip": "定位使用中渠道",
+      "none": "当前暂无使用中的渠道",
+      "empty": "暂无渠道数据"
+    },
     "usageSaved": "用量查询配置已保存",
     "usageSaveFailed": "用量查询配置保存失败",
     "geminiConfig": "Gemini 配置",

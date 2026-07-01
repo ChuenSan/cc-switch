@@ -58,6 +58,7 @@ interface ProviderListProps {
   isProxyRunning?: boolean; // 代理服务运行状态
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
+  locatedProviderId?: string | null; // 定位高亮：与该 id 匹配的卡片瞬时强调
 }
 
 export function ProviderList({
@@ -78,6 +79,7 @@ export function ProviderList({
   isProxyRunning = false,
   isProxyTakeover = false,
   activeProviderId,
+  locatedProviderId,
 }: ProviderListProps) {
   const { t } = useTranslation();
   const { checkProvider, isChecking } = useStreamCheck(appId);
@@ -337,6 +339,7 @@ export function ProviderList({
                 keySummary={providerKeySummaryMap.get(provider.id)}
                 onToggleFailover={handleToggleFailover}
                 activeProviderId={activeProviderId}
+                locatedProviderId={locatedProviderId}
               />
             );
           })}
@@ -463,6 +466,7 @@ interface SortableProviderCardProps {
   keySummary?: ProviderKeySummary;
   onToggleFailover: (providerId: string, enabled: boolean) => void;
   activeProviderId?: string;
+  locatedProviderId?: string | null;
 }
 
 function SortableProviderCard({
@@ -491,6 +495,7 @@ function SortableProviderCard({
   keySummary,
   onToggleFailover,
   activeProviderId,
+  locatedProviderId,
 }: SortableProviderCardProps) {
   const {
     setNodeRef,
@@ -519,7 +524,7 @@ function SortableProviderCard({
   );
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={setNodeRef} style={style} data-provider-id={provider.id}>
       <ProviderCard
         provider={provider}
         isCurrent={isCurrent}
@@ -547,6 +552,7 @@ function SortableProviderCard({
         keySummary={keySummary}
         onToggleFailover={handleToggleFailover}
         activeProviderId={activeProviderId}
+        isLocated={locatedProviderId === provider.id}
       />
     </div>
   );

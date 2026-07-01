@@ -157,6 +157,11 @@
     "editCommonConfigHint": "通用設定片段將合併至所有啟用它的供應商設定中",
     "addProvider": "新增供應商",
     "sortUpdated": "排序已更新",
+    "locateActive": {
+      "tooltip": "定位使用中通路",
+      "none": "目前無使用中的通路",
+      "empty": "目前無通路資料"
+    },
     "usageSaved": "用量查詢設定已儲存",
     "usageSaveFailed": "用量查詢設定儲存失敗",
     "geminiConfig": "Gemini 設定",

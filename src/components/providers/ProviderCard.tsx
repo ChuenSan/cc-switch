@@ -68,6 +68,7 @@ interface ProviderCardProps {
   onToggleFailover?: (enabled: boolean) => void; // 切换故障转移队列
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
   keySummary?: ProviderKeySummary;
+  isLocated?: boolean; // 定位高亮：被「定位使用中渠道」命中时瞬时强调
 }
 
 /** 判断是否为官方供应商（无自定义 base URL / API key，直连官方 API） */
@@ -164,6 +165,7 @@ function ProviderCardImpl({
   onToggleFailover,
   activeProviderId,
   keySummary,
+  isLocated = false,
 }: ProviderCardProps) {
   const { t } = useTranslation();
 
@@ -348,6 +350,7 @@ function ProviderCardImpl({
           "hover:shadow-sm",
         dragHandleProps?.isDragging &&
           "cursor-grabbing border-primary shadow-lg scale-105 z-10",
+        isLocated && "ring-2 ring-primary/60 z-10",
       )}
     >
       <div

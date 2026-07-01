@@ -20,6 +20,7 @@ import {
   Download,
   FolderArchive,
   Search,
+  LocateFixed,
 } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Provider, VisibleApps } from "@/types";
@@ -143,6 +144,16 @@ function App() {
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isWindowMaximized, setIsWindowMaximized] = useState(false);
+  const [locatedProviderId, setLocatedProviderId] = useState<string | null>(
+    null,
+  );
+  const locateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (locateTimeoutRef.current) clearTimeout(locateTimeoutRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem(VIEW_STORAGE_KEY, currentView);
@@ -234,16 +245,36 @@ function App() {
     sharedFeatureApp === "opencode" ||
     sharedFeatureApp === "gemini";
 
-  const {
-    addProvider,
-    updateProvider,
-    switchProvider,
-    deleteProvider,
-  } = useProviderActions(
-    activeApp,
-    isProxyRunning,
-    isProxyRunning && isCurrentAppTakeoverActive,
-  );
+  const handleLocateActive = useCallback(() => {
+    if (isLoading) return;
+    const list = Object.values(providers);
+    if (list.length === 0) {
+      toast.info(t("provider.locateActive.empty"));
+      return;
+    }
+    if (!currentProviderId || !providers[currentProviderId]) {
+      toast.info(t("provider.locateActive.none"));
+      return;
+    }
+    if (locateTimeoutRef.current) clearTimeout(locateTimeoutRef.current);
+    requestAnimationFrame(() => {
+      document
+        .querySelector(`[data-provider-id="${CSS.escape(currentProviderId)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setLocatedProviderId(currentProviderId);
+      locateTimeoutRef.current = setTimeout(() => {
+        setLocatedProviderId(null);
+        locateTimeoutRef.current = null;
+      }, 1800);
+    });
+  }, [isLoading, providers, currentProviderId, t]);
+
+  const { addProvider, updateProvider, switchProvider, deleteProvider } =
+    useProviderActions(
+      activeApp,
+      isProxyRunning,
+      isProxyRunning && isCurrentAppTakeoverActive,
+    );
 
   const disableOmoMutation = useDisableCurrentOmo();
   const handleDisableOmo = () => {
@@ -854,6 +885,7 @@ function App() {
                         isProxyRunning && isCurrentAppTakeoverActive
                       }
                       activeProviderId={activeProviderId}
+                      locatedProviderId={locatedProviderId}
                       onSwitch={switchProvider}
                       onEdit={(provider) => {
                         setEditingProvider(provider);
@@ -1227,7 +1259,7 @@ function App() {
                           exit={{ opacity: 0 }}
                           transition={{ duration: 0.15 }}
                         >
-                          {(
+                          {
                             <>
                               <Button
                                 variant="ghost"
@@ -1278,10 +1310,21 @@ function App() {
                                 <McpIcon size={16} />
                               </Button>
                             </>
-                          )}
+                          }
                         </motion.div>
                       </AnimatePresence>
                     </div>
+
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleLocateActive}
+                      disabled={isLoading}
+                      title={t("provider.locateActive.tooltip")}
+                      className="ml-2 h-8 w-8 rounded-full text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5"
+                    >
+                      <LocateFixed className="w-4 h-4" />
+                    </Button>
 
                     <Button
                       onClick={() => setIsAddOpen(true)}

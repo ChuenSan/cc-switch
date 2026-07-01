@@ -11,6 +11,11 @@ release/
 CLAUDE.md
 # AGENTS.md
 GEMINI.md
+# Codex goal scratch
+codex-goal.md
+cc-switch-*.txt
+# Codegraph index
+.codegraph/
 /.claude
 /.codex
 /.gemini
@@ -31,3 +36,4 @@ copilot-api
 CODEBUDDY.md
 mainWindow.js
 .ace-tool/
+docs/可配置冷却与瞬态容错实现总结.md
