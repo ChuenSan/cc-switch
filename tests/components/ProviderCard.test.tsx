@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { Provider } from "@/types";
@@ -50,21 +51,27 @@ const provider: Provider = {
 function renderCard(
   overrides: Partial<Parameters<typeof ProviderCard>[0]> = {},
 ) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
   return render(
-    <ProviderCard
-      provider={provider}
-      isCurrent={false}
-      appId="claude"
-      onSwitch={vi.fn()}
-      onEdit={vi.fn()}
-      onDelete={vi.fn()}
-      onOpenWebsite={vi.fn()}
-      onDuplicate={vi.fn()}
-      isProxyRunning={false}
-      isInFailoverQueue={true}
-      failoverPriority={2}
-      {...overrides}
-    />,
+    <QueryClientProvider client={queryClient}>
+      <ProviderCard
+        provider={provider}
+        isCurrent={false}
+        appId="claude"
+        onSwitch={vi.fn()}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+        onOpenWebsite={vi.fn()}
+        onDuplicate={vi.fn()}
+        isProxyRunning={false}
+        isInFailoverQueue={true}
+        failoverPriority={2}
+        {...overrides}
+      />
+    </QueryClientProvider>,
   );
 }
 

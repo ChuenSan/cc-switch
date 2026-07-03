@@ -1,3 +1,5 @@
+import { pinyin } from "pinyin-pro";
+
 /**
  * 将常见的中文/全角/弯引号统一为 ASCII 引号，以避免 TOML 解析失败。
  * - 双引号：” “ „ ‟ ＂ → "
@@ -20,3 +22,15 @@ export const normalizeQuotes = (text: string): string => {
  */
 export const normalizeTomlText = (text: string): string =>
   normalizeQuotes(text);
+
+export const buildSearchInitials = (name: string): string => {
+  if (!name) return "";
+  return pinyin(name, {
+    pattern: "first",
+    toneType: "none",
+    type: "array",
+    nonZh: "consecutive",
+  })
+    .join("")
+    .toLowerCase();
+};

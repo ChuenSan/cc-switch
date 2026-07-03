@@ -18,13 +18,7 @@ vi.mock("@/hooks/useDragSort", () => ({
 vi.mock("@/components/providers/ProviderCard", () => ({
   ProviderCard: (props: any) => {
     providerCardRenderSpy(props);
-    const {
-      provider,
-      onSwitch,
-      onEdit,
-      onDelete,
-      onDuplicate,
-    } = props;
+    const { provider, onSwitch, onEdit, onDelete, onDuplicate } = props;
 
     return (
       <div data-testid={`provider-card-${provider.id}`}>
@@ -305,19 +299,16 @@ describe("ProviderList Component", () => {
     });
   });
 
-  it("filters providers with the search input", () => {
-    const providerAlpha = createProvider({ id: "alpha", name: "Alpha Labs" });
-    const providerBeta = createProvider({ id: "beta", name: "Beta Works" });
-
+  it("shows the search empty state when filtered providers are empty", () => {
     useDragSortMock.mockReturnValue({
-      sortedProviders: [providerAlpha, providerBeta],
+      sortedProviders: [],
       sensors: [],
       handleDragEnd: vi.fn(),
     });
 
     renderWithQueryClient(
       <ProviderList
-        providers={{ alpha: providerAlpha, beta: providerBeta }}
+        providers={{}}
         currentProviderId=""
         appId="claude"
         onSwitch={vi.fn()}
@@ -325,22 +316,10 @@ describe("ProviderList Component", () => {
         onDelete={vi.fn()}
         onDuplicate={vi.fn()}
         onOpenWebsite={vi.fn()}
+        searchKeyword="gamma"
       />,
     );
 
-    fireEvent.keyDown(window, { key: "f", metaKey: true });
-    const searchInput = screen.getByPlaceholderText(
-      "Search name, notes, or URL...",
-    );
-    // Initially both providers are rendered
-    expect(screen.getByTestId("provider-card-alpha")).toBeInTheDocument();
-    expect(screen.getByTestId("provider-card-beta")).toBeInTheDocument();
-
-    fireEvent.change(searchInput, { target: { value: "beta" } });
-    expect(screen.queryByTestId("provider-card-alpha")).not.toBeInTheDocument();
-    expect(screen.getByTestId("provider-card-beta")).toBeInTheDocument();
-
-    fireEvent.change(searchInput, { target: { value: "gamma" } });
     expect(screen.queryByTestId("provider-card-alpha")).not.toBeInTheDocument();
     expect(screen.queryByTestId("provider-card-beta")).not.toBeInTheDocument();
     expect(

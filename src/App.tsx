@@ -47,6 +47,7 @@ import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { deepClone } from "@/utils/deepClone";
+import { buildSearchInitials } from "@/utils/textNormalization";
 import { cn } from "@/lib/utils";
 import {
   isWindows,
@@ -243,6 +244,13 @@ function App() {
     isProxyRunning,
   });
   const providers = useMemo(() => data?.providers ?? {}, [data]);
+  const initialsMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const [id, provider] of Object.entries(providers)) {
+      map[id] = buildSearchInitials(provider.name ?? "");
+    }
+    return map;
+  }, [providers]);
   const filteredProviders = useMemo(() => {
     const keyword = searchKeyword.trim().toLowerCase();
     if (!keyword) return providers;
@@ -251,12 +259,17 @@ function App() {
     for (const [id, provider] of Object.entries(providers)) {
       const name = provider.name?.toLowerCase() ?? "";
       const url = provider.websiteUrl?.toLowerCase() ?? "";
-      if (name.includes(keyword) || url.includes(keyword)) {
+      const initials = initialsMap[id] ?? "";
+      if (
+        name.includes(keyword) ||
+        url.includes(keyword) ||
+        initials.includes(keyword)
+      ) {
         result[id] = provider;
       }
     }
     return result;
-  }, [providers, searchKeyword]);
+  }, [providers, searchKeyword, initialsMap]);
   const currentProviderId = data?.currentProviderId ?? "";
   const hasSkillsSupport = true;
   const hasSessionSupport =
