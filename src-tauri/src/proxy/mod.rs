@@ -4,6 +4,7 @@
 
 pub mod body_filter;
 pub mod cache_injector;
+pub(crate) mod channel_policy;
 pub mod circuit_breaker;
 pub mod error;
 pub mod error_mapper;

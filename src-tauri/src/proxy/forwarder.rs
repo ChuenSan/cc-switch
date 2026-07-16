@@ -5,6 +5,7 @@
 use super::hyper_client::ProxyResponse;
 use super::{
     body_filter::filter_private_params_with_whitelist,
+    channel_policy::{is_anyrouter_channel, is_transient_provider_with_base_url},
     error::*,
     failover_switch::FailoverSwitchManager,
     json_canonical::{canonicalize_value, short_value_hash},
@@ -765,19 +766,12 @@ impl RequestForwarder {
             if provider_blocked_by_failure.contains(&provider.id) {
                 continue;
             }
-            let is_anyrouter = is_anyrouter_channel(
-                &provider.name,
-                &adapter.extract_base_url(provider).unwrap_or_default(),
-            );
-            // transient 模式：真 is_rotating 渠道，或用户为该 provider 显式开启故障容错。
-            // 只驱动 429/5xx 的「不计入冷却 + 单请求内轮转重试」（A/B）；
-            // 协议适配（context-1m / adaptive thinking / Codex 剥离）仍严格限定真 is_rotating（C）。
-            let transient_mode = is_anyrouter
-                || provider
-                    .meta
-                    .as_ref()
-                    .and_then(|m| m.transient_failover_mode)
-                    .unwrap_or(false);
+            // transient 模式：真 anyrouter，或用户为该 provider 显式开启故障容错。
+            // 只驱动 429/5xx 的「不计入冷却 + 单请求内轮转重试」+ 熔断放行（A/B）；
+            // 协议适配（context-1m / adaptive thinking / Codex 剥离）仍严格限定真 anyrouter（C）。
+            let attempt_base_url = adapter.extract_base_url(provider).unwrap_or_default();
+            let transient_mode =
+                is_transient_provider_with_base_url(provider, &attempt_base_url);
             let is_transient_retry_step = anyrouter_retry.is_rotating() && transient_mode;
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
@@ -803,8 +797,9 @@ impl RequestForwarder {
             }
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
-            // 单 Provider 场景下跳过此检查，避免熔断器阻塞所有请求
-            let (allowed, used_half_open_permit) = if bypass_circuit_breaker {
+            // 单 Provider / transient 场景下跳过此检查，避免熔断器阻塞所有请求
+            // transient 仅本次放行，不重置 Open/HalfOpen 状态，也不占用 HalfOpen 名额
+            let (allowed, used_half_open_permit) = if bypass_circuit_breaker || transient_mode {
                 (true, false)
             } else {
                 let permit = self
@@ -2895,10 +2890,6 @@ fn remove_header_csv_token(headers: &mut http::HeaderMap, name: &http::HeaderNam
     }
 }
 
-/// anyrouter 的两个已知接入域名：主站 + 阿里云函数计算备用端点。
-/// 渠道名含 "anyrouter" 或 base_url 命中任一域名（含子域）即按 anyrouter 适配。
-const ANYROUTER_KNOWN_HOSTS: &[&str] = &["anyrouter.top", "a-ocnfniawgw.cn-shanghai.fcapp.run"];
-
 /// anyrouter 要求显式携带的 1M 上下文 beta flag（ccLoad 同款适配）。
 const ANYROUTER_CONTEXT_1M_BETA: &str = "context-1m-2025-08-07";
 
@@ -2956,37 +2947,15 @@ fn move_to_next_transient_attempt(
     for offset in 0..providers.len() {
         let index = (start + offset) % providers.len();
         let provider = &providers[index].provider;
-        if is_anyrouter_channel(
-            &provider.name,
-            &adapter.extract_base_url(provider).unwrap_or_default(),
-        ) || provider
-            .meta
-            .as_ref()
-            .and_then(|m| m.transient_failover_mode)
-            .unwrap_or(false)
-        {
+        // 与 is_transient_provider 语义一致；此处优先用 adapter 提取的准确 base_url
+        let base_url = adapter.extract_base_url(provider).unwrap_or_default();
+        if is_transient_provider_with_base_url(provider, &base_url) {
             *provider_index = index;
             return true;
         }
     }
 
     false
-}
-
-fn is_anyrouter_channel(provider_name: &str, base_url: &str) -> bool {
-    if provider_name.to_ascii_lowercase().contains("anyrouter") {
-        return true;
-    }
-    let Some(host) = base_url
-        .parse::<http::Uri>()
-        .ok()
-        .and_then(|uri| uri.host().map(|h| h.to_ascii_lowercase()))
-    else {
-        return false;
-    };
-    ANYROUTER_KNOWN_HOSTS
-        .iter()
-        .any(|known| host == *known || host.ends_with(&format!(".{known}")))
 }
 
 /// 把 `token` 并入 CSV 形式的 anthropic-beta 值（已存在则原样返回）。

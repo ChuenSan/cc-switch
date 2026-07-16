@@ -229,6 +229,40 @@ impl Database {
         Ok(keys)
     }
 
+    /// 启用且未禁用的 Key，**不**过滤 cooldown（故障容错模式选路用）。
+    pub fn get_enabled_provider_keys_including_cooldown(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<Vec<ProviderKey>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, app_type, provider_id, name, key_value, auth_field,
+                        enabled, priority, weight, status, consecutive_failures,
+                        last_success_at, last_failure_at, last_used_at, cooldown_until,
+                        created_at, updated_at, usage_script
+                 FROM provider_keys
+                 WHERE app_type = ?1
+                   AND provider_id = ?2
+                   AND enabled = 1
+                   AND status != 'disabled'
+                 ORDER BY priority ASC, consecutive_failures ASC,
+                          COALESCE(last_success_at, 0) DESC,
+                          COALESCE(last_used_at, 0) ASC,
+                          created_at ASC, id ASC",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let keys = stmt
+            .query_map(params![app_type, provider_id], map_provider_key_row)
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        Ok(keys)
+    }
+
     pub fn has_provider_keys(&self, app_type: &str, provider_id: &str) -> Result<bool, AppError> {
         let conn = lock_conn!(self.conn);
         let count: i64 = conn

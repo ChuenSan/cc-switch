@@ -6,6 +6,7 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::{apply_provider_key_to_config, Provider, ProviderKey};
+use crate::proxy::channel_policy::is_transient_provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -113,11 +114,14 @@ impl ProviderRouter {
 
                 let mut provider_has_available_channel = false;
                 for attempt in attempts {
-                    let breaker = self
-                        .get_or_create_circuit_breaker(&attempt.circuit_key(app_type))
-                        .await;
-
-                    if breaker.is_available().await {
+                    // transient：熔断 Open 也纳入选路（仅本次放行，不重置 circuit）
+                    let include = is_transient_provider(&attempt.provider)
+                        || self
+                            .get_or_create_circuit_breaker(&attempt.circuit_key(app_type))
+                            .await
+                            .is_available()
+                            .await;
+                    if include {
                         provider_has_available_channel = true;
                         result.push(attempt);
                     }
@@ -248,7 +252,13 @@ impl ProviderRouter {
         app_type: &str,
         provider: Provider,
     ) -> Result<Vec<ProviderAttempt>, AppError> {
-        let mut keys = self.db.get_enabled_provider_keys(app_type, &provider.id)?;
+        // 故障容错 / anyrouter：选 Key 忽略 cooldown，避免本地 FO-006 短路
+        let mut keys = if is_transient_provider(&provider) {
+            self.db
+                .get_enabled_provider_keys_including_cooldown(app_type, &provider.id)?
+        } else {
+            self.db.get_enabled_provider_keys(app_type, &provider.id)?
+        };
         if keys.is_empty() {
             if self.db.has_provider_keys(app_type, &provider.id)? {
                 return Ok(Vec::new());
@@ -935,6 +945,309 @@ mod tests {
         let err = router.select_providers("claude").await.unwrap_err();
 
         assert!(matches!(err, AppError::NoProviderKeysAvailable));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_transient_mode_includes_cooldown_keys_in_attempts() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let mut provider_a = Provider::with_id(
+            "a".to_string(),
+            "Provider A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-key"
+                }
+            }),
+            None,
+        );
+        provider_a.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+
+        db.save_provider("claude", &provider_a).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let key = db
+            .add_provider_key(
+                "claude",
+                "a",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-1".to_string(),
+                    key_value: "sk-key-1".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: true,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+        db.record_provider_key_failure("claude", "a", &key.id, 60, 60, 0)
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let attempts = router.select_providers("claude").await.unwrap();
+
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].key_id.as_deref(), Some(key.id.as_str()));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_anyrouter_provider_includes_cooldown_keys_in_attempts() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let provider_a = Provider::with_id(
+            "ar".to_string(),
+            "AnyRouter 中转".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-key",
+                    "ANTHROPIC_BASE_URL": "https://example.com"
+                }
+            }),
+            None,
+        );
+
+        db.save_provider("claude", &provider_a).unwrap();
+        db.set_current_provider("claude", "ar").unwrap();
+        let key = db
+            .add_provider_key(
+                "claude",
+                "ar",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-1".to_string(),
+                    key_value: "sk-key-1".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: true,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+        db.record_provider_key_failure("claude", "ar", &key.id, 60, 60, 0)
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let attempts = router.select_providers("claude").await.unwrap();
+
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].key_id.as_deref(), Some(key.id.as_str()));
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_transient_mode_includes_open_circuit_channel() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 60,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let mut provider_a = Provider::with_id(
+            "a".to_string(),
+            "Provider A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-key"
+                }
+            }),
+            None,
+        );
+        provider_a.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+
+        db.save_provider("claude", &provider_a).unwrap();
+        db.add_to_failover_queue("claude", "a").unwrap();
+        let key = db
+            .add_provider_key(
+                "claude",
+                "a",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-1".to_string(),
+                    key_value: "sk-key-1".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: true,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router
+            .record_channel_result(
+                "a",
+                Some(&key.id),
+                "claude",
+                false,
+                false,
+                Some("fail".to_string()),
+            )
+            .await
+            .unwrap();
+
+        // circuit open, but transient still selects the attempt
+        let attempts = router.select_providers("claude").await.unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].key_id.as_deref(), Some(key.id.as_str()));
+
+        // circuit state not reset by selection
+        let breaker = router
+            .get_or_create_circuit_breaker(&attempts[0].circuit_key("claude"))
+            .await;
+        assert_eq!(
+            breaker.get_state().await,
+            crate::proxy::circuit_breaker::CircuitState::Open
+        );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_transient_mode_disabled_keys_still_excluded() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let mut provider_a = Provider::with_id(
+            "a".to_string(),
+            "Provider A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-key"
+                }
+            }),
+            None,
+        );
+        provider_a.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+
+        db.save_provider("claude", &provider_a).unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let key = db
+            .add_provider_key(
+                "claude",
+                "a",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-1".to_string(),
+                    key_value: "sk-key-1".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: false,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let err = router.select_providers("claude").await.unwrap_err();
+        assert!(matches!(err, AppError::NoProviderKeysAvailable));
+        // key still exists in pool
+        assert!(db.has_provider_keys("claude", "a").unwrap());
+        let _ = key;
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn test_non_transient_neighbor_still_filters_cooldown_under_failover() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let mut transient = Provider::with_id(
+            "t".to_string(),
+            "Transient".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-t"
+                }
+            }),
+            None,
+        );
+        transient.meta = Some(crate::provider::ProviderMeta {
+            transient_failover_mode: Some(true),
+            ..crate::provider::ProviderMeta::default()
+        });
+        let normal = Provider::with_id(
+            "n".to_string(),
+            "Normal".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_AUTH_TOKEN": "legacy-n"
+                }
+            }),
+            None,
+        );
+
+        db.save_provider("claude", &transient).unwrap();
+        db.save_provider("claude", &normal).unwrap();
+        db.add_to_failover_queue("claude", "t").unwrap();
+        db.add_to_failover_queue("claude", "n").unwrap();
+
+        let key_t = db
+            .add_provider_key(
+                "claude",
+                "t",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-t".to_string(),
+                    key_value: "sk-t".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: true,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+        let key_n = db
+            .add_provider_key(
+                "claude",
+                "n",
+                &crate::provider::ProviderKeyInput {
+                    name: "key-n".to_string(),
+                    key_value: "sk-n".to_string(),
+                    auth_field: Some("ANTHROPIC_AUTH_TOKEN".to_string()),
+                    enabled: true,
+                    priority: 10,
+                    weight: 1,
+                    usage_script: None,
+                },
+            )
+            .unwrap();
+        db.record_provider_key_failure("claude", "t", &key_t.id, 60, 60, 0)
+            .unwrap();
+        db.record_provider_key_failure("claude", "n", &key_n.id, 60, 60, 0)
+            .unwrap();
+
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let attempts = router.select_providers("claude").await.unwrap();
+
+        // only transient provider's cooldown key is selected; normal is filtered
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].provider.id, "t");
+        assert_eq!(attempts[0].key_id.as_deref(), Some(key_t.id.as_str()));
     }
 
     #[tokio::test]
