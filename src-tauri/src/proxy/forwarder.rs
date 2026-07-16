@@ -131,7 +131,7 @@ impl AnyrouterRetryState {
         let wait_ms = anyrouter_retry_wait_ms(error, next_retry_count);
         if wait_ms > self.remaining_wait_ms {
             log::warn!(
-                "[{app_type_str}] [anyrouter] 429/500/503 重试等待预算耗尽，停止轮转重试: provider={}, key_id={key_id:?}",
+                "[{app_type_str}] [anyrouter] 上游非2xx 重试等待预算耗尽，停止轮转重试: provider={}, key_id={key_id:?}",
                 provider_name
             );
             return AnyrouterRetryPlan::Stop;
@@ -141,7 +141,7 @@ impl AnyrouterRetryState {
         self.remaining_wait_ms -= wait_ms;
         self.rotating = true;
         log::info!(
-            "[{app_type_str}] [anyrouter] 上游 429/500/503，{wait_ms}ms 后轮转重试（第 {} 次，已请求 {}/{})",
+            "[{app_type_str}] [anyrouter] 上游非2xx，{wait_ms}ms 后轮转重试（第 {} 次，已请求 {}/{})",
             self.retry_count,
             self.request_count,
             max_requests
@@ -226,7 +226,7 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
-    /// anyrouter 429/500/503 单个客户端请求的上游总请求上限 / 总等待毫秒。
+    /// 故障容错/anyrouter：上游非 2xx 的单请求总请求上限 / 总等待毫秒。
     /// 刻意不受 max_attempts/max_retries 约束，常量给足；字段化仅为测试可覆写。
     anyrouter_429_max_attempts: usize,
     anyrouter_429_total_wait_ms: u64,
@@ -740,7 +740,7 @@ impl RequestForwarder {
         let mut provider_blocked_by_failure = HashSet::new();
         // 决策链累加器：每次 provider/key 尝试（含熔断跳过）记一条，随结果流出落库。
         let mut decision_trace: Vec<DecisionStep> = Vec::new();
-        // anyrouter 429/500/503 总请求预算：独立于 max_retries 设置，整个请求内共享。
+        // 故障容错/anyrouter 非 2xx 总请求预算：独立于 max_retries，整个请求内共享。
         // 命中瞬时错误后进入轮转模式，在 provider/key 列表间分摊尝试，避免首个 key
         // 原地吃完 50 次预算。
         let mut anyrouter_retry = AnyrouterRetryState::new(self.anyrouter_429_total_wait_ms);
@@ -767,7 +767,7 @@ impl RequestForwarder {
                 continue;
             }
             // transient 模式：真 anyrouter，或用户为该 provider 显式开启故障容错。
-            // 只驱动 429/5xx 的「不计入冷却 + 单请求内轮转重试」+ 熔断放行（A/B）；
+            // 驱动上游非 2xx 的「不计入冷却 + 单请求内轮转重试」+ 熔断放行（A/B）；
             // 协议适配（context-1m / adaptive thinking / Codex 剥离）仍严格限定真 anyrouter（C）。
             let attempt_base_url = adapter.extract_base_url(provider).unwrap_or_default();
             let transient_mode =
@@ -938,7 +938,7 @@ impl RequestForwarder {
                     // 决策链：先把本次 attempt 标记为失败（带上游状态码/错误体）。
                     // 后续重试会追加新的 step，保留这次失败的真实错误。
                     Self::mark_last_decision_step_failed(&mut decision_trace, &e);
-                    // anyrouter 429/500/503 在下面的通用 Retryable 分支处理：
+                    // 故障容错：上游非 2xx 在下面分支处理（含 NonRetryable 状态码）：
                     // 不记冷却/熔断，并在总请求预算内轮转到下一条 provider/key。
 
                     // 检测是否需要触发整流器（仅 Claude/ClaudeAuth 供应商）
@@ -1483,7 +1483,7 @@ impl RequestForwarder {
                     //    不应污染熔断器和数据库健康度（与 release_permit_neutral 同语义）。
                     let category = self.categorize_proxy_error(&e);
                     let key_scoped_retry = key_id.is_some() && is_key_scoped_error(&e);
-                    // anyrouter 429/500/503：限流/不可用不是通道/key 故障，不计入冷却与熔断健康度，
+                    // transient：上游非 2xx 不是本地 Key/通道「坏掉」，不计入冷却与熔断健康度，
                     // 也不清除亲和（下一请求应继续优先命中该通道）。
                     let skip_failure_marking = transient_mode && is_transient_upstream_error(&e);
 
@@ -1502,7 +1502,7 @@ impl RequestForwarder {
                                 .await;
                             if skip_failure_marking {
                                 log::info!(
-                                    "[{app_type_str}] [anyrouter] 429/500/503 不计入 key 冷却: provider={}, key_id={key_id:?}",
+                                    "[{app_type_str}] [anyrouter] 上游非2xx 不计入 key 冷却: provider={}, key_id={key_id:?}, err={e}",
                                     provider.name
                                 );
                             } else {
@@ -1553,7 +1553,7 @@ impl RequestForwarder {
                             //（anyrouter 429 例外：限流不是通道故障，仅中性释放 permit）
                             if skip_failure_marking {
                                 log::info!(
-                                    "[{app_type_str}] [anyrouter] 429/500/503 不计入通道冷却/熔断: provider={}",
+                                    "[{app_type_str}] [anyrouter] 上游非2xx 不计入通道冷却/熔断: provider={}, err={e}",
                                     provider.name
                                 );
                                 self.router
@@ -1622,6 +1622,53 @@ impl RequestForwarder {
                                 provider_blocked_by_failure.insert(provider.id.clone());
                             }
                             // 继续尝试下一个供应商
+                            continue;
+                        }
+                        // transient 非 2xx：即使分类为 NonRetryable（400/422 等），也不冷却、
+                        // 可走轮转预算；中转池返回的「客户端错误」常是后端账号侧问题。
+                        ErrorCategory::NonRetryable if skip_failure_marking => {
+                            self.router
+                                .release_channel_permit_neutral(
+                                    &provider.id,
+                                    key_id,
+                                    app_type_str,
+                                    used_half_open_permit,
+                                )
+                                .await;
+                            log::info!(
+                                "[{app_type_str}] [anyrouter] 上游非2xx(NonRetryable) 不计入冷却: provider={}, key_id={key_id:?}, err={e}",
+                                provider.name
+                            );
+                            {
+                                let mut status = self.status.write().await;
+                                status.last_error =
+                                    Some(format!("Provider {} failed: {}", provider.name, e));
+                            }
+                            last_error = Some(e);
+                            last_provider = Some(provider.clone());
+                            last_key_id = attempt.key_id.clone();
+                            match anyrouter_retry
+                                .plan_next_rotation(
+                                    last_error.as_ref().expect("last_error just set"),
+                                    self.anyrouter_429_max_attempts,
+                                    app_type_str,
+                                    &provider.name,
+                                    key_id,
+                                )
+                                .await
+                            {
+                                AnyrouterRetryPlan::Rotate => {
+                                    if !move_to_next_transient_attempt(
+                                        &providers,
+                                        adapter.as_ref(),
+                                        &mut provider_index,
+                                    ) {
+                                        break 'attempts;
+                                    }
+                                }
+                                AnyrouterRetryPlan::Stop => break 'attempts,
+                                AnyrouterRetryPlan::Disabled => {}
+                            }
                             continue;
                         }
                         ErrorCategory::NonRetryable if key_scoped_retry => {
@@ -2893,32 +2940,28 @@ fn remove_header_csv_token(headers: &mut http::HeaderMap, name: &http::HeaderNam
 /// anyrouter 要求显式携带的 1M 上下文 beta flag（ccLoad 同款适配）。
 const ANYROUTER_CONTEXT_1M_BETA: &str = "context-1m-2025-08-07";
 
-/// anyrouter 429/500/503 的单请求总上游请求预算（跨 key/channel 计数）。
+/// 故障容错/anyrouter：上游非 2xx 的单请求总上游请求预算（跨 key/channel 计数）。
 ///
-/// anyrouter 的 429/500/503 来自分钟级滚动窗口 + 后端账号轮转，稍候重试大概率
-/// 落到可用后端，因此预算刻意不受 AppProxyConfig.max_retries 约束、给足量；
+/// 中转渠道非 2xx 常来自分钟级滚动窗口 / 后端账号轮转 / CF 边沿超时，稍候重试
+/// 大概率落到可用后端，因此预算刻意不受 AppProxyConfig.max_retries 约束、给足量；
 /// 同时不计入 key/通道冷却与熔断健康度（见 forward_with_retry_inner）。
 const ANYROUTER_RATE_LIMIT_MAX_ATTEMPTS: usize = 50;
-/// anyrouter 429 重试间隔：线性爬升（250ms、500ms、…）封顶 2.5s；
+/// 非 2xx 轮转重试间隔：线性爬升（250ms、500ms、…）封顶 2.5s；
 /// 上游显式 Retry-After 优先，单次封顶 30s。
 const ANYROUTER_RATE_LIMIT_RETRY_BASE_MS: u64 = 250;
 const ANYROUTER_RATE_LIMIT_RETRY_MAX_MS: u64 = 2_500;
 const ANYROUTER_RATE_LIMIT_RETRY_AFTER_CAP_SECS: u64 = 30;
-/// anyrouter 429 重试的总等待预算（纯 sleep 时间，不含请求本身耗时），
+/// 非 2xx 轮转的总等待预算（纯 sleep 时间，不含请求本身耗时），
 /// 防止上游持续回大 Retry-After 时把单个请求挂死。
 const ANYROUTER_RATE_LIMIT_TOTAL_WAIT_MS: u64 = 120_000;
 
-/// 上游“稍后重试”类错误（anyrouter 特判用）：429 限流 + 500/503（高负载临时错误）。
-/// anyrouter 后端分钟级轮转，这些大概率稍候即恢复，故都按瞬时可重试处理
+/// 故障容错 / anyrouter：上游返回的**非 2xx** HTTP 错误一律按瞬时故障处理
 /// （轮转重试 + 不计入 key/通道冷却与熔断健康度）。
+///
+/// 中转渠道的 401/402/403/429/5xx/524 等常是后端池子抖动或账号轮转，
+/// 不应把本地 Key 打成冷却；成功路径不会走 `UpstreamError`（仅 `!status.is_success()`）。
 fn is_transient_upstream_error(error: &ProxyError) -> bool {
-    matches!(
-        error,
-        ProxyError::UpstreamError {
-            status: 429 | 500 | 503,
-            ..
-        }
-    )
+    matches!(error, ProxyError::UpstreamError { status, .. } if !(200..300).contains(status))
 }
 
 fn anyrouter_retry_wait_ms(error: &ProxyError, retry_count: u64) -> u64 {
@@ -3348,31 +3391,28 @@ mod tests {
     }
 
     #[test]
-    fn transient_upstream_error_matches_429_500_503() {
-        // anyrouter 轮转重试 + 不标记冷却的触发条件：429 限流 / 500、503 高负载临时错误。
-        assert!(is_transient_upstream_error(&upstream_error(
-            429, None, None
-        )));
-        assert!(is_transient_upstream_error(&upstream_error(
-            500, None, None
-        )));
-        assert!(is_transient_upstream_error(&upstream_error(
-            503, None, None
-        )));
-        // 其余 5xx 与客户端错误不在此列。
-        assert!(!is_transient_upstream_error(&upstream_error(
-            502, None, None
-        )));
-        assert!(!is_transient_upstream_error(&upstream_error(
-            400, None, None
-        )));
+    fn transient_upstream_error_matches_all_non_2xx() {
+        // 故障容错：上游任何非 2xx 都参与「不冷却 + 可轮转」判定。
+        for status in [400, 401, 403, 408, 429, 500, 502, 503, 504, 520, 524] {
+            assert!(
+                is_transient_upstream_error(&upstream_error(status, None, None)),
+                "status {status} should be transient"
+            );
+        }
+        // 2xx 成功不会走 UpstreamError；若误构造也不触发。
         assert!(!is_transient_upstream_error(&upstream_error(
             200, None, None
         )));
-        // 非上游 HTTP 错误（如无可用供应商）不触发。
+        assert!(!is_transient_upstream_error(&upstream_error(
+            204, None, None
+        )));
+        // 非上游 HTTP 错误（超时 / 无可用供应商）不按 status 白名单处理。
         assert!(!is_transient_upstream_error(
             &ProxyError::NoAvailableProvider
         ));
+        assert!(!is_transient_upstream_error(&ProxyError::Timeout(
+            "t".into()
+        )));
     }
 
     #[test]
